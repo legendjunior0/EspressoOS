@@ -20,6 +20,7 @@ mod syscall;
 mod vfs;
 
 mod wifi_credentials;
+mod relay_config;
 
 mod userland_bin {
     include!(concat!(env!("OUT_DIR"), "/userland_bin.rs"));

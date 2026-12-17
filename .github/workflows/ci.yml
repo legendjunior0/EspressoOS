@@ -45,6 +45,18 @@ jobs:
       - name: Ejecutar suite de pruebas lógicas
         run: python tools/tests/run_all.py
 
+      - name: Configurar Rust estable para el relay de VPS
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Probar y compilar el servicio de relay VPS
+        run: |
+          set -euo pipefail
+          RUSTUP_TOOLCHAIN=stable cargo test --release --target x86_64-unknown-linux-gnu --manifest-path relay-server/Cargo.toml
+          RUSTUP_TOOLCHAIN=stable cargo build --release --target x86_64-unknown-linux-gnu --manifest-path relay-server/Cargo.toml
+          mkdir -p ci-artifacts
+          install -m 0755 relay-server/target/x86_64-unknown-linux-gnu/release/espresso-relay-server ci-artifacts/espresso-relay-server
+          test -s ci-artifacts/espresso-relay-server
+
       - name: Regenerar y validar tablas de particiones (16 MB y 8 MB)
         run: |
           python tools/partition-gen/partition_gen.py
@@ -69,12 +81,17 @@ jobs:
           rm -f /tmp/espflash.zip
 
       - name: Compilar Firmware Xtensa ESP32-S3 y verificar features (SMP, PMS, flash-8mb)
+        env:
+          ESPRESSO_RELAY_IPV4: ${{ secrets.ESPRESSO_RELAY_IPV4 }}
+          ESPRESSO_RELAY_PORT: ${{ secrets.ESPRESSO_RELAY_PORT }}
+          ESPRESSO_RELAY_DEVICE_ID: ${{ secrets.ESPRESSO_RELAY_DEVICE_ID }}
         run: |
           set -euo pipefail
           export PATH="$HOME/.cargo/bin:$PATH"
           # shellcheck disable=SC1091
           . "$HOME/export-esp.sh"
 
+          python tools/configure-relay.py
           cp kernel/src/wifi_credentials.rs.example kernel/src/wifi_credentials.rs
           cargo build --release
           cargo check --release --features "smp pms"
