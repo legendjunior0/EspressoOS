@@ -165,15 +165,7 @@ impl Inode for SysFsFile {
                     String::from("pms: disabled (build --features pms)\n")
                 }
             }
-            SysFsFile::Power => {
-                alloc::format!(
-                    "cpu_freq_mhz: 240\n\
-                     apb_freq_mhz: 80\n\
-                     xtal_freq_mhz: 40\n\
-                     sleep_modes: deep_sleep, reboot\n\
-                     dvfs: disabled\n"
-                )
-            }
+            SysFsFile::Power => crate::drivers::power_policy::status(),
         };
 
         let bytes = content.as_bytes();
@@ -186,7 +178,24 @@ impl Inode for SysFsFile {
         Ok(cnt)
     }
 
-    fn write_at(&self, _off: u64, _buf: &[u8]) -> KResult<usize> {
-        Err(KError::NotSupported)
+    fn write_at(&self, off: u64, buf: &[u8]) -> KResult<usize> {
+        match self {
+            SysFsFile::Power => {
+                if off != 0 {
+                    return Err(KError::InvalidArgument);
+                }
+                crate::drivers::power_policy::write_command(buf)
+            }
+            _ => Err(KError::NotSupported),
+        }
+    }
+
+    // Shell redirection opens sysfs attributes with O_TRUNC. This is a control
+    // attribute rather than a regular file, so truncation is accepted as a no-op.
+    fn truncate(&self, len: u64) -> KResult<()> {
+        match self {
+            SysFsFile::Power if len == 0 => Ok(()),
+            _ => Err(KError::NotSupported),
+        }
     }
 }
