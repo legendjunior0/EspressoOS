@@ -47,6 +47,9 @@ pub const OTA_PORT: u16 = 3300;
 const OTA_RX_SIZE: usize = 8192;
 const OTA_TX_SIZE: usize = 1024;
 
+const RELAY_RX_SIZE: usize = 2048;
+const RELAY_TX_SIZE: usize = 2048;
+
 pub enum NetCmd {
     Connect {
         handle: smoltcp::iface::SocketHandle,
@@ -620,6 +623,13 @@ pub fn net_task(_arg: usize) {
         println!("[ota] ERROR listen({}): {:?}", OTA_PORT, e);
     }
     let ota_handle = sockets_set.add(ota_sock);
+
+    // Outbound reverse-SSH connection to the configured VPS relay.
+    let relay_rx = tcp::SocketBuffer::new(alloc::vec![0u8; RELAY_RX_SIZE]);
+    let relay_tx = tcp::SocketBuffer::new(alloc::vec![0u8; RELAY_TX_SIZE]);
+    let mut relay_sock = tcp::Socket::new(relay_rx, relay_tx);
+    let relay_handle = sockets_set.add(relay_sock);
+
     let mut ota_receiving = false;
 
     let mut hw_rng = HwRng::new(rng);
@@ -627,7 +637,14 @@ pub fn net_task(_arg: usize) {
     crate::drivers::ssh::announce_host_key(&host_key);
 
     let mut ssh_conn = Connection::new(hw_rng);
-    let mut ssh_active = false;
+    // 0=idle, 1=TCP connecting, 2=challenge pending, 3=authenticated/idle.
+    let mut relay_state = 0u8;
+    let mut relay_client_nonce = [0u8; 8];
+    let mut relay_challenge = [0u8; 64];
+    let mut relay_challenge_len = 0usize;
+    let mut relay_retry_at = uptime_ms().saturating_add(2_000);
+    // 0=no SSH session, 1=local Wi-Fi SSH, 2=SSH forwarded through VPS.
+    let mut ssh_source = 0u8;
 
     let mut have_ip = false;
     // Estado de asociación rastreado entre iteraciones: entramos aquí ya asociados
@@ -742,6 +759,105 @@ pub fn net_task(_arg: usize) {
                 None => {}
             }
 
+            // Register outbound to the VPS only after DHCP has supplied a route.
+            if crate::drivers::relay::configured() {
+                let now = uptime_ms();
+                let sock = sockets.get_mut::<tcp::Socket>(relay_handle);
+
+                if relay_state != 0 && !sock.is_open() {
+                    relay_state = 0;
+                    relay_challenge_len = 0;
+                    relay_retry_at = now.saturating_add(3_000);
+                    if ssh_source == 2 {
+                        ssh_conn.shutdown();
+                        ssh_source = 0;
+                    }
+                }
+
+                if relay_state == 0 && have_ip && now >= relay_retry_at && !sock.is_open() {
+                    let remote_addr = smoltcp::wire::IpAddress::Ipv4(
+                        smoltcp::wire::Ipv4Address::from_octets(crate::relay_config::SERVER_IP),
+                    );
+                    let remote = smoltcp::wire::IpEndpoint::new(
+                        remote_addr,
+                        crate::relay_config::SERVER_PORT,
+                    );
+                    let local_port = 49152 + (now % 16384) as u16;
+                    match sock.connect(iface.context(), remote, local_port) {
+                        Ok(()) => {
+                            relay_client_nonce = now.to_be_bytes();
+                            relay_challenge_len = 0;
+                            relay_state = 1;
+                            println!(
+                                "[relay] connecting to {}.{}.{}.{}:{}",
+                                crate::relay_config::SERVER_IP[0],
+                                crate::relay_config::SERVER_IP[1],
+                                crate::relay_config::SERVER_IP[2],
+                                crate::relay_config::SERVER_IP[3],
+                                crate::relay_config::SERVER_PORT
+                            );
+                        }
+                        Err(_) => {
+                            relay_retry_at = now.saturating_add(5_000);
+                        }
+                    }
+                }
+
+                if relay_state == 1 && sock.is_active() && sock.can_send() {
+                    let hello = crate::drivers::relay::make_hello(&relay_client_nonce);
+                    if sock.send_slice(&hello).is_ok() {
+                        relay_state = 2;
+                    }
+                }
+
+                if relay_state == 2 {
+                    while relay_challenge_len < relay_challenge.len() && sock.can_recv() {
+                        let end = relay_challenge.len();
+                        match sock.recv_slice(&mut relay_challenge[relay_challenge_len..end]) {
+                            Ok(0) => break,
+                            Ok(n) => relay_challenge_len += n,
+                            Err(_) => break,
+                        }
+                    }
+
+                    if relay_challenge_len == relay_challenge.len() {
+                        match crate::drivers::relay::verify_server_challenge(
+                            &relay_client_nonce,
+                            &relay_challenge,
+                        ) {
+                            Some(client_proof) if sock.can_send() => {
+                                if sock.send_slice(&client_proof).is_ok() {
+                                    relay_state = 3;
+                                    relay_challenge_len = 0;
+                                    println!(
+                                        "[relay] authenticated with VPS; remote SSH ingress port is 2222"
+                                    );
+                                }
+                            }
+                            _ => {
+                                println!("[relay] VPS challenge rejected; retrying");
+                                sock.close();
+                                relay_state = 0;
+                                relay_challenge_len = 0;
+                                relay_retry_at = now.saturating_add(10_000);
+                            }
+                        }
+                    }
+                }
+
+                // If the VPS drops an idle registration, reconnect with backoff.
+                if relay_state == 3
+                    && ssh_source != 2
+                    && !sock.may_recv()
+                    && sock.recv_queue() == 0
+                {
+                    sock.close();
+                    relay_state = 0;
+                    relay_retry_at = now.saturating_add(1_000);
+                    println!("[relay] VPS connection closed; reconnecting");
+                }
+            }
+
             {
                 let sock = sockets.get_mut::<tcp::Socket>(echo_handle);
 
@@ -767,39 +883,40 @@ pub fn net_task(_arg: usize) {
             // what actually frees a finished session's fd table and its channel.
             crate::scheduler::process::reap_orphans();
 
+            // Prefer a direct LAN SSH connection when one is active.
             {
                 let sock = sockets.get_mut::<tcp::Socket>(ssh_handle);
 
                 if !sock.is_open() {
                     let _ = sock.listen(SSH_PORT);
-                    if ssh_active {
-                        // The socket went away without a clean SSH close. Tear the
-                        // session down anyway, or its shell task would sit on a
-                        // channel no client can reach.
+                    if ssh_source == 1 {
                         ssh_conn.shutdown();
+                        ssh_source = 0;
                     }
-                    ssh_active = false;
                 }
-                if ssh_active
+
+                if ssh_source == 0 && sock.is_active() {
+                    ssh_conn = Connection::new(HwRng::new(rng));
+                    ssh_source = 1;
+                }
+
+                if ssh_source == 1
                     && (!sock.is_active()
                         || (sock.may_send() && !sock.may_recv() && sock.recv_queue() == 0))
                 {
                     sock.close();
                     ssh_conn.shutdown();
-                    ssh_active = false;
+                    ssh_source = 0;
                 }
-                if sock.is_active() && !ssh_active {
-                    ssh_conn = Connection::new(HwRng::new(rng));
-                    ssh_active = true;
-                }
-                if ssh_active {
+
+                if ssh_source == 1 {
                     let mut transport = TcpTransport { sock };
                     match ssh_conn.pump(&mut transport, &host_key) {
                         Ok(()) => {
                             if ssh_conn.is_closed() {
                                 ssh_conn.shutdown();
                                 transport.close();
-                                ssh_active = false;
+                                ssh_source = 0;
                             }
                         }
                         Err(e) => {
@@ -811,7 +928,63 @@ pub fn net_task(_arg: usize) {
                                 );
                                 ssh_conn.shutdown();
                                 transport.close();
-                                ssh_active = false;
+                                ssh_source = 0;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // When a VPS client connects, its SSH identification string arrives on
+            // this already-authenticated outbound socket. Run the same SSH server
+            // state machine over that byte stream; SSH remains end-to-end encrypted.
+            {
+                let sock = sockets.get_mut::<tcp::Socket>(relay_handle);
+
+                if ssh_source == 0 && relay_state == 3 && sock.can_recv() {
+                    ssh_conn = Connection::new(HwRng::new(rng));
+                    ssh_source = 2;
+                    println!("[relay] remote SSH client attached");
+                }
+
+                if ssh_source == 2 {
+                    if !sock.is_active()
+                        || (sock.may_send() && !sock.may_recv() && sock.recv_queue() == 0)
+                    {
+                        sock.close();
+                        ssh_conn.shutdown();
+                        ssh_source = 0;
+                        relay_state = 0;
+                        relay_challenge_len = 0;
+                        relay_retry_at = uptime_ms().saturating_add(1_000);
+                    } else {
+                        let mut transport = TcpTransport { sock };
+                        match ssh_conn.pump(&mut transport, &host_key) {
+                            Ok(()) => {
+                                if ssh_conn.is_closed() {
+                                    ssh_conn.shutdown();
+                                    transport.close();
+                                    ssh_source = 0;
+                                    relay_state = 0;
+                                    relay_challenge_len = 0;
+                                    relay_retry_at = uptime_ms().saturating_add(1_000);
+                                    println!("[relay] remote SSH session ended; relay will reconnect");
+                                }
+                            }
+                            Err(e) => {
+                                if e != KError::WouldBlock {
+                                    println!(
+                                        "[relay] SSH pump ERROR in state {:?}: {:?}",
+                                        ssh_conn.state(),
+                                        e
+                                    );
+                                    ssh_conn.shutdown();
+                                    transport.close();
+                                    ssh_source = 0;
+                                    relay_state = 0;
+                                    relay_challenge_len = 0;
+                                    relay_retry_at = uptime_ms().saturating_add(1_000);
+                                }
                             }
                         }
                     }
