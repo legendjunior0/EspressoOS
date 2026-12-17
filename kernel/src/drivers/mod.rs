@@ -8,6 +8,7 @@ pub mod gpio;
 pub mod i2c;
 pub mod passwd;
 pub mod power;
+pub mod power_policy;
 pub mod pwm;
 pub mod spi;
 pub mod ssh;
