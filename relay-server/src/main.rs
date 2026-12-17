@@ -159,13 +159,21 @@ async fn main() -> Result<(), Box<dyn Error>> {
                     let expected_id = expected_id.clone();
                     let token = Arc::clone(&device_token);
                     tokio::spawn(async move {
-                        match authenticate_device(stream, &expected_id, &token).await {
-                            Ok(stream) => {
+                        match tokio::time::timeout(
+                            Duration::from_secs(10),
+                            authenticate_device(stream, &expected_id, &token),
+                        )
+                        .await
+                        {
+                            Ok(Ok(stream)) => {
                                 println!("[relay] authenticated device '{expected_id}' from {peer}");
                                 *slot.lock().await = Some(stream);
                             }
-                            Err(error) => {
+                            Ok(Err(error)) => {
                                 eprintln!("[relay] rejected {peer}: {error}");
+                            }
+                            Err(_) => {
+                                eprintln!("[relay] dropped {peer}: registration handshake timed out");
                             }
                         }
                     });
