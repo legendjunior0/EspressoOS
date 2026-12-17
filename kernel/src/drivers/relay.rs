@@ -80,7 +80,11 @@ pub fn load_token() -> Option<Vec<u8>> {
         return None;
     }
 
-    while matches!(token.last(), Some(b'\n' | b'\r')) {
+    while token
+        .last()
+        .map(|b| *b == b'\n' || *b == b'\r')
+        .unwrap_or(false)
+    {
         token.pop();
     }
     if !(32..=128).contains(&token.len())
