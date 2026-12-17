@@ -637,6 +637,12 @@ pub fn net_task(_arg: usize) {
     crate::drivers::ssh::announce_host_key(&host_key);
 
     let mut ssh_conn = Connection::new(hw_rng);
+    // Evaluate the credential gate once at boot; configure credentials locally and
+    // reboot to enable remote access.
+    let relay_enabled = crate::drivers::relay::configured();
+    if crate::relay_config::ENABLED && !relay_enabled {
+        println!("[relay] disabled: configure a non-default SSH password or authorized key, then reboot");
+    }
     // 0=idle, 1=TCP connecting, 2=challenge pending, 3=authenticated/idle.
     let mut relay_state = 0u8;
     let mut relay_client_nonce = [0u8; 8];
@@ -760,7 +766,7 @@ pub fn net_task(_arg: usize) {
             }
 
             // Register outbound to the VPS only after DHCP has supplied a route.
-            if crate::drivers::relay::configured() {
+            if relay_enabled {
                 let now = uptime_ms();
                 let sock = sockets.get_mut::<tcp::Socket>(relay_handle);
 
@@ -785,7 +791,8 @@ pub fn net_task(_arg: usize) {
                     let local_port = 49152 + (now % 16384) as u16;
                     match sock.connect(iface.context(), remote, local_port) {
                         Ok(()) => {
-                            relay_client_nonce = now.to_be_bytes();
+                            relay_client_nonce[..4].copy_from_slice(&rng.random().to_be_bytes());
+                            relay_client_nonce[4..].copy_from_slice(&rng.random().to_be_bytes());
                             relay_challenge_len = 0;
                             relay_state = 1;
                             println!(
