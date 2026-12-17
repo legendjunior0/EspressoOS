@@ -941,7 +941,7 @@ pub fn net_task(_arg: usize) {
             {
                 let sock = sockets.get_mut::<tcp::Socket>(relay_handle);
 
-                if ssh_source == 0 && relay_state == 3 && sock.can_recv() {
+                if ssh_source == 0 && relay_state == 3 && sock.recv_queue() > 0 {
                     ssh_conn = Connection::new(HwRng::new(rng));
                     ssh_source = 2;
                     println!("[relay] remote SSH client attached");
