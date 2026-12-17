@@ -61,6 +61,20 @@ jobs:
           "RELEASE_TAG=v$raw" | Out-File -FilePath $env:GITHUB_ENV -Append
           "IS_PRERELEASE=$isPrerelease" | Out-File -FilePath $env:GITHUB_ENV -Append
 
+      - name: Configure Rust stable for the VPS relay
+        if: ${{ !inputs.use_ci_artifact }}
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Test and build VPS relay executable
+        if: ${{ !inputs.use_ci_artifact }}
+        run: |
+          set -euo pipefail
+          cargo test --release --manifest-path relay-server/Cargo.toml
+          cargo build --release --manifest-path relay-server/Cargo.toml
+          mkdir -p ci-artifacts
+          install -m 0755 relay-server/target/release/espresso-relay-server ci-artifacts/espresso-relay-server
+          test -s ci-artifacts/espresso-relay-server
+
       - name: Install espflash 3.3.0
         run: |
           set -euo pipefail
@@ -88,6 +102,10 @@ jobs:
         if: ${{ !inputs.use_ci_artifact }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ESPRESSO_RELAY_IPV4: ${{ secrets.ESPRESSO_RELAY_IPV4 }}
+          ESPRESSO_RELAY_PORT: ${{ secrets.ESPRESSO_RELAY_PORT }}
+          ESPRESSO_RELAY_DEVICE_ID: ${{ secrets.ESPRESSO_RELAY_DEVICE_ID }}
+          ESPRESSO_RELAY_TOKEN: ${{ secrets.ESPRESSO_RELAY_TOKEN }}
         run: |
           set -euo pipefail
           python tools/tests/run_all.py
@@ -103,6 +121,7 @@ jobs:
           # shellcheck disable=SC1091
           . "$HOME/export-esp.sh"
 
+          python tools/configure-relay.py
           cp kernel/src/wifi_credentials.rs.example kernel/src/wifi_credentials.rs
           cargo build --release
           cargo check --release --features "smp pms"
@@ -147,6 +166,7 @@ jobs:
           cp "${ELF_PATH}" "release-dist/EspressoOS-v${VER}-esp32s3.elf"
           cp "${PART_CSV}" "release-dist/partitions.csv"
           cp "ci-artifacts/partitions.bin" "release-dist/partitions.bin"
+          cp "ci-artifacts/espresso-relay-server" "release-dist/espresso-relay-server"
 
           (
             cd release-dist
@@ -155,7 +175,8 @@ jobs:
               "EspressoOS-v${VER}-esp32s3-factory.bin" \
               "EspressoOS-v${VER}-esp32s3.elf" \
               "partitions.csv" \
-              "partitions.bin" > SHA256SUMS.txt
+              "partitions.bin" \
+              "espresso-relay-server" > SHA256SUMS.txt
           )
 
       - name: Verify Release Artifacts
@@ -169,6 +190,7 @@ jobs:
             "release-dist/EspressoOS-v$ver-esp32s3.elf",
             "release-dist/partitions.csv",
             "release-dist/partitions.bin",
+            "release-dist/espresso-relay-server",
             "release-dist/SHA256SUMS.txt"
           )
           foreach ($path in $required) {
@@ -195,4 +217,5 @@ jobs:
             release-dist/EspressoOS-v${{ env.RELEASE_VERSION }}-esp32s3.elf
             release-dist/partitions.csv
             release-dist/partitions.bin
+            release-dist/espresso-relay-server
             release-dist/SHA256SUMS.txt
