@@ -32,14 +32,19 @@ On Ubuntu 24.04, install it:
     sudo install -d -m 0700 /etc/espresso-relay
     sudo nano /etc/espresso-relay/relay.env
 
-Use the same device ID and token that you configure as GitHub Actions secrets:
+Generate a fresh token on the VPS:
+
+    openssl rand -hex 32
+
+Put the token in the VPS environment file, with the same device ID that will
+be embedded in the firmware:
 
     ESPRESSO_RELAY_DEVICE_ID=espresso-main
-    ESPRESSO_RELAY_TOKEN=REPLACE_WITH_A_RANDOM_32_PLUS_CHARACTER_TOKEN
+    ESPRESSO_RELAY_TOKEN=PASTE_THE_GENERATED_HEX_TOKEN_HERE
     ESPRESSO_RELAY_DEVICE_BIND=0.0.0.0:5100
     ESPRESSO_RELAY_SSH_BIND=0.0.0.0:2222
 
-Protect the token:
+Protect the token and create the service account:
 
     sudo chmod 600 /etc/espresso-relay/relay.env
     sudo useradd --system --no-create-home --shell /usr/sbin/nologin espresso-relay
@@ -86,25 +91,36 @@ Actions:
 
 - ESPRESSO_RELAY_IPV4: VPS public IPv4 address. Use the actual origin IPv4,
   not a Cloudflare-proxied DNS address.
-- ESPRESSO_RELAY_TOKEN: random 32–128 character value using letters, digits,
-  underscore or hyphen. Put the same value in /etc/espresso-relay/relay.env.
 - ESPRESSO_RELAY_DEVICE_ID (optional): espresso-main by default; must match
   the VPS environment.
 - ESPRESSO_RELAY_PORT (optional): 5100 by default.
 
-The CI workflow generates kernel/src/relay_config.rs at build time. If the
-endpoint or token secrets are missing, it deliberately builds with the remote
-relay disabled. Each board should have a unique token. The token is embedded in
-the firmware binary, so treat firmware artifacts as confidential.
+The shared HMAC token is intentionally NOT a GitHub Actions secret and is
+never embedded in the firmware. This repository is public, so the firmware
+image can be downloaded by anyone. The CI workflow only embeds the public
+relay endpoint and device ID.
 
-Before reflashing, configure a non-empty SSH password using the board's
-local console and the existing passwd utility (for example, the current
-administrative account). Alternatively, install an authorized Ed25519 key.
-The firmware checks this at boot and refuses to register if it would fall back
-to the compiled development account. Reboot after changing credentials.
+## Provision the board locally
 
-Flash the generated ESP32-S3 factory image and connect EspressoOS to Wi-Fi.
-The relay service log should show an authenticated device.
+Before enabling remote access, use the board's local console to set a non-empty
+SSH password using the existing passwd utility (the firmware requires its
+PBKDF2 password hash format), or install an authorized Ed25519 public key.
+The relay refuses to register if the board would fall back to its compiled
+development login.
+
+Copy the exact token generated on the VPS into a root-only persistent file on
+the ESP32. From a root shell on EspressoOS:
+
+    printf '%s' 'PASTE_THE_SAME_HEX_TOKEN_HERE' > /etc/espresso-relay.token
+    chmod 600 /etc/espresso-relay.token
+    ls -l /etc/espresso-relay.token
+
+The file must be owned by root and must not be readable by group or others.
+The firmware loads it once at boot. Reboot after setting the password/key and
+token file.
+
+Flash the generated ESP32-S3 factory image, connect EspressoOS to Wi-Fi, and
+check the VPS logs for an authenticated device registration.
 
 ## Connect remotely
 
@@ -113,9 +129,8 @@ From your phone or another computer:
     ssh -p 2222 <espressoos-user>@<VPS_PUBLIC_IP>
 
 The username and credentials are checked by EspressoOS, not by the VPS relay.
-Before exposing port 2222 publicly, create a strong non-empty SSH password or
-configure an Ed25519 public key on the board. Verify the EspressoOS host-key
-fingerprint through a trusted local connection before accepting it remotely.
+Verify the EspressoOS host-key fingerprint through a trusted local connection
+before accepting it remotely.
 
 ## Current limits
 
