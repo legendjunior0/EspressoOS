@@ -45,10 +45,31 @@ pub fn verify_server_challenge(
 }
 
 pub fn configured() -> bool {
-    crate::relay_config::ENABLED
-        && !crate::relay_config::TOKEN.is_empty()
-        && !crate::relay_config::DEVICE_ID.is_empty()
-        && crate::relay_config::DEVICE_ID.len() <= 32
-        && crate::relay_config::SERVER_IP != [0, 0, 0, 0]
-        && crate::relay_config::SERVER_PORT != 0
+    if !crate::relay_config::ENABLED
+        || crate::relay_config::TOKEN.len() < 32
+        || crate::relay_config::DEVICE_ID.is_empty()
+        || crate::relay_config::DEVICE_ID.len() > 32
+        || crate::relay_config::SERVER_IP == [0, 0, 0, 0]
+        || crate::relay_config::SERVER_PORT == 0
+    {
+        return false;
+    }
+
+    // Never expose the built-in development SSH credentials through a public
+    // relay. Require at least one explicitly configured account that can log in
+    // using a password hash or an authorized Ed25519 key.
+    match crate::drivers::passwd::read_passwd_state() {
+        crate::drivers::passwd::PasswdState::Configured(accounts) => accounts.iter().any(|account| {
+            if !account.allows_shell_login() {
+                return false;
+            }
+            let password_is_set = !account.password_field.is_empty()
+                && account.password_field != "x"
+                && account.password_field != "*"
+                && !account.password_field.starts_with('!');
+            let has_key = !crate::drivers::ssh::config::authorized_key_blobs_for(&account.user).is_empty();
+            password_is_set || has_key
+        }),
+        _ => false,
+    }
 }
