@@ -7,6 +7,7 @@ pub mod flash;
 pub mod gpio;
 pub mod i2c;
 pub mod passwd;
+pub mod relay;
 pub mod power;
 pub mod power_policy;
 pub mod pwm;
