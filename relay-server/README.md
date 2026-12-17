@@ -97,6 +97,12 @@ endpoint or token secrets are missing, it deliberately builds with the remote
 relay disabled. Each board should have a unique token. The token is embedded in
 the firmware binary, so treat firmware artifacts as confidential.
 
+Before reflashing, configure a non-empty SSH password using the board's
+local console and the existing passwd utility (for example, the current
+administrative account). Alternatively, install an authorized Ed25519 key.
+The firmware checks this at boot and refuses to register if it would fall back
+to the compiled development account. Reboot after changing credentials.
+
 Flash the generated ESP32-S3 factory image and connect EspressoOS to Wi-Fi.
 The relay service log should show an authenticated device.
 
