@@ -105,7 +105,6 @@ jobs:
           ESPRESSO_RELAY_IPV4: ${{ secrets.ESPRESSO_RELAY_IPV4 }}
           ESPRESSO_RELAY_PORT: ${{ secrets.ESPRESSO_RELAY_PORT }}
           ESPRESSO_RELAY_DEVICE_ID: ${{ secrets.ESPRESSO_RELAY_DEVICE_ID }}
-          ESPRESSO_RELAY_TOKEN: ${{ secrets.ESPRESSO_RELAY_TOKEN }}
         run: |
           set -euo pipefail
           python tools/tests/run_all.py
