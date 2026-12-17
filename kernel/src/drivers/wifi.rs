@@ -20,6 +20,7 @@ use esp_hal::timer::timg::TimerGroup;
 use esp_wifi::wifi::{
     self, AuthMethod, ClientConfiguration, Configuration, WifiController, WifiDevice, WifiStaDevice,
 };
+use esp_wifi::config::PowerSaveMode;
 use esp_wifi::EspWifiController;
 
 use smoltcp::iface::{Config as IfaceConfig, Interface, SocketSet};
@@ -61,6 +62,7 @@ pub enum WifiCmd {
     Scan,
     Connect { ssid: String, password: String },
     Disconnect,
+    SetPowerSave { mode: u8 },
 }
 pub static WIFI_CMD_QUEUE: Mutex<Vec<WifiCmd>> = Mutex::new(Vec::new());
 
@@ -108,6 +110,14 @@ pub fn request_connect(ssid: String, password: String) {
 }
 pub fn request_disconnect() {
     WIFI_CMD_QUEUE.lock().push(WifiCmd::Disconnect);
+}
+
+pub fn request_power_save(mode: u8) -> KResult<()> {
+    if mode > 2 {
+        return Err(KError::InvalidArgument);
+    }
+    WIFI_CMD_QUEUE.lock().push(WifiCmd::SetPowerSave { mode });
+    Ok(())
 }
 pub fn current_ip() -> Option<[u8; 4]> {
     *CURRENT_IP.lock()
@@ -442,6 +452,19 @@ fn process_wifi_cmd(controller: &mut WifiController<'static>, wc: WifiCmd) -> bo
             set_status(WifiStatus::Down);
             true
         }
+        WifiCmd::SetPowerSave { mode } => {
+            let power_save = match mode {
+                0 => PowerSaveMode::None,
+                1 => PowerSaveMode::Minimum,
+                2 => PowerSaveMode::Maximum,
+                _ => return false,
+            };
+            match controller.set_power_saving(power_save) {
+                Ok(()) => crate::drivers::power_policy::set_wifi_ps_applied(mode),
+                Err(_) => println!("[net] failed to apply Wi-Fi power-save mode {}", mode),
+            }
+            false
+        }
     }
 }
 
@@ -522,6 +545,10 @@ pub fn net_task(_arg: usize) {
     if controller.start().is_err() {
         set_status(WifiStatus::Failed);
         return;
+    }
+    // Establish the initial modem policy before runtime queue commands are serviced.
+    if controller.set_power_saving(PowerSaveMode::Minimum).is_ok() {
+        crate::drivers::power_policy::set_wifi_ps_applied(1);
     }
     set_status(WifiStatus::Connecting);
     *CURRENT_SSID.lock() = Some(boot_ssid.clone());
@@ -659,6 +686,11 @@ pub fn net_task(_arg: usize) {
             for cmd in cmds {
                 match cmd {
                     NetCmd::Connect { handle, ip, port } => {
+                        // Queued handles can outlive their sockets after a failed or
+                        // timed-out connect. Skip stale handles instead of panicking.
+                        if !sockets.iter().any(|(h, _)| h == handle) {
+                            continue;
+                        }
                         let sock = sockets.get_mut::<tcp::Socket>(handle);
                         let remote_addr = smoltcp::wire::IpAddress::Ipv4(
                             smoltcp::wire::Ipv4Address::from_octets(ip),
