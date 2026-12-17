@@ -51,10 +51,10 @@ jobs:
       - name: Probar y compilar el servicio de relay VPS
         run: |
           set -euo pipefail
-          cargo test --release --manifest-path relay-server/Cargo.toml
-          cargo build --release --manifest-path relay-server/Cargo.toml
+          RUSTUP_TOOLCHAIN=stable cargo test --release --target x86_64-unknown-linux-gnu --manifest-path relay-server/Cargo.toml
+          RUSTUP_TOOLCHAIN=stable cargo build --release --target x86_64-unknown-linux-gnu --manifest-path relay-server/Cargo.toml
           mkdir -p ci-artifacts
-          install -m 0755 relay-server/target/release/espresso-relay-server ci-artifacts/espresso-relay-server
+          install -m 0755 relay-server/target/x86_64-unknown-linux-gnu/release/espresso-relay-server ci-artifacts/espresso-relay-server
           test -s ci-artifacts/espresso-relay-server
 
       - name: Regenerar y validar tablas de particiones (16 MB y 8 MB)
