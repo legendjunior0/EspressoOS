@@ -639,9 +639,14 @@ pub fn net_task(_arg: usize) {
     let mut ssh_conn = Connection::new(hw_rng);
     // Evaluate the credential gate once at boot; configure credentials locally and
     // reboot to enable remote access.
-    let relay_enabled = crate::drivers::relay::configured();
+    let relay_token = if crate::relay_config::ENABLED {
+        crate::drivers::relay::load_token()
+    } else {
+        None
+    };
+    let relay_enabled = crate::drivers::relay::configured() && relay_token.is_some();
     if crate::relay_config::ENABLED && !relay_enabled {
-        println!("[relay] disabled: configure a non-default SSH password or authorized key, then reboot");
+        println!("[relay] disabled: configure /etc/espresso-relay.token (root-only) and a hashed SSH password or authorized key, then reboot");
     }
     // 0=idle, 1=TCP connecting, 2=challenge pending, 3=authenticated/idle.
     let mut relay_state = 0u8;
@@ -828,10 +833,14 @@ pub fn net_task(_arg: usize) {
                     }
 
                     if relay_challenge_len == relay_challenge.len() {
-                        match crate::drivers::relay::verify_server_challenge(
-                            &relay_client_nonce,
-                            &relay_challenge,
-                        ) {
+                        let verified = relay_token.as_ref().and_then(|token| {
+                            crate::drivers::relay::verify_server_challenge(
+                                &relay_client_nonce,
+                                &relay_challenge,
+                                token,
+                            )
+                        });
+                        match verified {
                             Some(client_proof) if sock.can_send() => {
                                 if sock.send_slice(&client_proof).is_ok() {
                                     relay_state = 3;
