@@ -111,7 +111,7 @@ development login.
 Copy the exact token generated on the VPS into a root-only persistent file on
 the ESP32. From a root shell on EspressoOS:
 
-    printf '%s' 'PASTE_THE_SAME_HEX_TOKEN_HERE' > /etc/espresso-relay.token
+    echo 'PASTE_THE_SAME_HEX_TOKEN_HERE' > /etc/espresso-relay.token
     chmod 600 /etc/espresso-relay.token
     ls -l /etc/espresso-relay.token
 
